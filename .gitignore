@@ -1,0 +1,120 @@
+# ESP-IDF Build Directory
+build/
+
+# ESP-IDF Configuration Files
+sdkconfig*
+!sdkconfig.ci
+
+# ESP-IDF Build Artifacts
+*.bin
+*.elf
+*.map
+*.hex
+*.dis
+*.a
+*.o
+*.d
+*.pyc
+*.pyo
+__pycache__/
+
+# ESP-IDF Generated Files
+project_elf_src_*.c
+x509_crt_bundle.S
+*.flash_args*
+flasher_args.json*
+project_description.json
+compile_commands.json
+build.ninja
+.ninja_*
+.bin_timestamp
+ldgen_libraries*
+kconfigs*.in
+config.env
+cmake_install.cmake
+CMakeCache.txt
+
+# ESP-IDF Directories
+esp-idf/
+bootloader*/
+partition_table/
+config/
+gdbinit/
+log/
+*-prefix/
+
+# CMake Generated Files
+CMakeFiles/
+cmake_install.cmake
+Makefile
+*.cmake
+!CMakeLists.txt
+
+# Python Cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# IDE and Editor Files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Temporary Files
+*.tmp
+*.temp
+*.log
+*.bak
+*.backup
+
+# OS Generated Files
+.DS_Store*
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# ESP-IDF Component Manager
+managed_components/
+dependencies.lock
+
+# ESP-IDF Test Artifacts
+pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.pytest_cache/
+
+# ESP-IDF Flash and Partition Files
+*.flash*
+*.partitions.*
+*.bootloader.bin
+*.app.bin
+*.ota.bin
+*.factory.bin
+*.user.bin
+*.test.bin
+*.debug.bin
+*.release.bin
+*.dev.bin
+*.staging.bin
+*.prod.bin 
