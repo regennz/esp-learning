@@ -98,6 +98,9 @@ managed_components/
 dependencies.lock
 
 # ESP-IDF Test Artifacts
+
+# WiFi Configuration (contains sensitive data)
+main/wifi_config.h
 pytest_cache/
 .coverage
 htmlcov/

@@ -1,0 +1,9 @@
+#ifndef WIFI_CONFIG_H
+#define WIFI_CONFIG_H
+
+// WiFi configuration
+// Copy this file to wifi_config.h and update with your actual credentials
+#define WIFI_SSID      "YOUR_WIFI_SSID_HERE"
+#define WIFI_PASS      "YOUR_WIFI_PASSWORD_HERE"
+
+#endif // WIFI_CONFIG_H 
