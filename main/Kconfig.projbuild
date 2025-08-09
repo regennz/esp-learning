@@ -1,0 +1,65 @@
+menu "Display Configuration"
+
+config LCD_SPI_HOST
+    int "SPI host (2=SPI2/HSPI, 3=SPI3/VSPI)"
+    range 2 3
+    default 2
+    help
+        Select SPI host used for LCD panel.
+
+config LCD_HRES
+    int "LCD horizontal resolution"
+    default 240
+
+config LCD_VRES
+    int "LCD vertical resolution"
+    default 320
+
+config LCD_PIN_SCLK
+    int "GPIO for LCD SCLK"
+    default 18
+
+config LCD_PIN_MOSI
+    int "GPIO for LCD MOSI"
+    default 23
+
+config LCD_PIN_MISO
+    int "GPIO for LCD MISO (optional, -1 if not connected)"
+    default -1
+
+config LCD_PIN_CS
+    int "GPIO for LCD CS"
+    default 5
+
+config LCD_PIN_DC
+    int "GPIO for LCD D/C"
+    default 16
+
+config LCD_PIN_RST
+    int "GPIO for LCD RST"
+    default 17
+
+config LCD_PIN_BL
+    int "GPIO for LCD Backlight (BL, -1 to skip)"
+    default 4
+
+config LCD_SPI_CLOCK_HZ
+    int "SPI clock for LCD (Hz)"
+    default 40000000
+
+config ENABLE_TOUCH
+    bool "Enable XPT2046 resistive touch"
+    default n
+
+if ENABLE_TOUCH
+config TOUCH_PIN_CS
+    int "GPIO for Touch CS"
+    default 22
+
+config TOUCH_PIN_IRQ
+    int "GPIO for Touch IRQ"
+    default 21
+endif
+
+endmenu
+

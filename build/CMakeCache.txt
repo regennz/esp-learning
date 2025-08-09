@@ -328,8 +328,14 @@ HelloWorld_IS_TOP_LEVEL:STATIC=ON
 //Value Computed by CMake
 HelloWorld_SOURCE_DIR:STATIC=/Users/danieltoo/Documents/work/esp/helloworld
 
+//No help, variable specified on the command line.
+IDF_PROJECT_EXECUTABLE_NAME:UNINITIALIZED=HelloWorld
+
 //IDF Build Target
 IDF_TARGET:STRING=esp32
+
+//No help, variable specified on the command line.
+IDF_TARGET_ARCH:UNINITIALIZED=xtensa
 
 //IDF Build Toolchain Type
 IDF_TOOLCHAIN:STRING=gcc
@@ -342,6 +348,9 @@ LINK_WITH_PTHREAD:BOOL=OFF
 
 //Explicitly link Mbed TLS library to trusted_storage.
 LINK_WITH_TRUSTED_STORAGE:BOOL=OFF
+
+//No help, variable specified on the command line.
+LV_CONF_PATH:UNINITIALIZED=/Users/danieltoo/Documents/work/esp/HelloWorld/main/lv_conf.h
 
 //Mbed TLS config file (overrides default).
 MBEDTLS_CONFIG_FILE:FILEPATH=
@@ -552,7 +561,7 @@ CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: CMAKE_NM
 CMAKE_NM-ADVANCED:INTERNAL=1
 //number of local generators
-CMAKE_NUMBER_OF_MAKEFILES:INTERNAL=84
+CMAKE_NUMBER_OF_MAKEFILES:INTERNAL=89
 //ADVANCED property for variable: CMAKE_OBJCOPY
 CMAKE_OBJCOPY-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: CMAKE_OBJDUMP

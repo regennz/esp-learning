@@ -121,6 +121,12 @@
 /Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/esp_driver_i2c/libesp_driver_i2c.a
 /Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/esp_driver_ledc/libesp_driver_ledc.a
 /Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/esp_driver_twai/libesp_driver_twai.a
+/Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/esp_lcd/libesp_lcd.a
+/Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/driver/libdriver.a
+/Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/lvgl__lvgl/liblvgl__lvgl.a
+/Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/espressif__esp_lcd_ili9341/libespressif__esp_lcd_ili9341.a
+/Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/esp_lcd/libesp_lcd.a
 /Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/main/libmain.a
 /Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/json/libjson.a
-/Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/driver/libdriver.a
+/Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/lvgl__lvgl/liblvgl__lvgl.a
+/Users/danieltoo/Documents/work/esp/helloworld/build/esp-idf/espressif__esp_lcd_ili9341/libespressif__esp_lcd_ili9341.a

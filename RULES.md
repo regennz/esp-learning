@@ -164,7 +164,9 @@ ESP_LOGI(TAG, "HTTP Status = %d, content_length = %d", status_code, content_leng
 - **ALWAYS** test functionality after deployment
 
 ### 3. Development Workflow
-- **ALWAYS** terminate monitor before building
+- **ALWAYS** terminate any previous serial monitor session before building/flashing
+  - If a monitor is running, stop it first to free the serial port
+  - Never start a new build/flash while a monitor holds the port
 - **ALWAYS** use version control for code changes
 - **ALWAYS** test on actual hardware
 - **ALWAYS** document configuration changes

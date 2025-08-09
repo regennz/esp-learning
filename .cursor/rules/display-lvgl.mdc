@@ -1,0 +1,13 @@
+---
+description: LVGL display init and troubleshooting for SPI TFT panels
+globs: main/*.c
+---
+# LVGL Display Init (SPI TFT)
+
+- Drivers/components: LVGL and `esp_lcd` are managed via [main/idf_component.yml](mdc:main/idf_component.yml).
+- Panel init logic is in [main/hello_world_main.c](mdc:main/hello_world_main.c) inside `lvgl_init_display()`.
+- The code attempts common ILI9341 SPI mappings and includes a predefined Sunton/TTGO mapping. If panel stays white:
+  - Verify `LCD_PIN_BL` in [sdkconfig](mdc:sdkconfig) matches actual backlight pin.
+  - Confirm SPI wiring; common working set logged at runtime (CS=5, DC=16, RST=17, SCLK=18, MOSI=23, CLK=20MHz) or Sunton set (SCLK=14, MOSI=13, MISO=12, CS=15, DC=2, RST tied to EN).
+  - Use the color-fill and orientation logs to confirm pixels draw. If not, the module may be parallel (i80) not SPI.
+- After panel OK, an LVGL label renders fetched text; adjust rotation/mirror if needed.

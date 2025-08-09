@@ -18,14 +18,18 @@
 #include "esp_http_client.h"
 #include "cJSON.h"
 #include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "esp_heap_caps.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_vendor.h"
+#include "esp_lcd_ili9341.h"
+#include "lvgl.h"
 #include "esp_crt_bundle.h"
 #include "esp_sntp.h"
 #include "esp_timer.h"
 #include <time.h>
 #include <sys/time.h>
-#include <sys/socket.h>
-#include <netdb.h>
-#include <arpa/inet.h>
 #include "wifi_config.h"
 
 static const char *TAG = "MAGIC_CARD";
@@ -44,6 +48,35 @@ static int s_retry_num = 0;
 // HTTP client handle
 static esp_http_client_handle_t client;
 
+// Forward declarations for LVGL/display
+static void lvgl_init_display(void);
+static void ui_task(void *pv);
+static void ui_post_card_text(const char *text);
+
+// UI queue to send new text from fetch task to LVGL task
+static QueueHandle_t s_ui_queue = NULL; // queue of char* (heap-allocated strings)
+
+// LVGL/Display globals
+static esp_lcd_panel_io_handle_t s_lcd_io = NULL;
+static esp_lcd_panel_handle_t s_lcd_panel = NULL;
+static lv_disp_draw_buf_t s_lvgl_draw_buf;
+static lv_disp_t *s_lvgl_disp = NULL;
+static lv_obj_t *s_label = NULL;
+static esp_timer_handle_t s_lvgl_tick_timer = NULL;
+
+// Map Kconfig options
+#define LCD_SPI_HOST         CONFIG_LCD_SPI_HOST
+#define LCD_HRES             CONFIG_LCD_HRES
+#define LCD_VRES             CONFIG_LCD_VRES
+#define LCD_PIN_SCLK         CONFIG_LCD_PIN_SCLK
+#define LCD_PIN_MOSI         CONFIG_LCD_PIN_MOSI
+#define LCD_PIN_MISO         CONFIG_LCD_PIN_MISO
+#define LCD_PIN_CS           CONFIG_LCD_PIN_CS
+#define LCD_PIN_DC           CONFIG_LCD_PIN_DC
+#define LCD_PIN_RST          CONFIG_LCD_PIN_RST
+#define LCD_PIN_BL           CONFIG_LCD_PIN_BL
+#define LCD_SPI_CLOCK_HZ     CONFIG_LCD_SPI_CLOCK_HZ
+
 // Function declarations
 static void event_handler(void* arg, esp_event_base_t event_base,
                          int32_t event_id, void* event_data);
@@ -52,12 +85,7 @@ static void initialize_sntp_and_wait(void);
 static void button_task(void *pvParameter);
 static void fetch_random_card_task(void *pvParameter);
 static esp_err_t http_event_handler(esp_http_client_event_t *evt);
-static void fetch_test_get_task(void *pvParameter);
-static void fetch_plain_http_task(void *pvParameter);
-static void network_diag_task(void *pvParameter);
-static void fetch_google_https_task(void *pvParameter);
-static void fetch_example_https_task(void *pvParameter);
-static void fetch_scryfall_sets_task(void *pvParameter);
+// tests/diagnostics removed
 
 typedef struct {
     char *buffer;
@@ -335,31 +363,45 @@ static void fetch_random_card_task(void *pvParameter)
                     cJSON *oracle_text = cJSON_GetObjectItem(json, "oracle_text");
                     cJSON *image_uris = cJSON_GetObjectItem(json, "image_uris");
 
-                    if (name && name->valuestring) {
-                        printf("\n=== RANDOM MAGIC CARD ===\n");
-                        printf("Name: %s\n", name->valuestring);
+                        if (name && name->valuestring) {
+                            printf("\n=== RANDOM MAGIC CARD ===\n");
+                            printf("Name: %s\n", name->valuestring);
 
-                        if (mana_cost && mana_cost->valuestring) {
-                            printf("Mana Cost: %s\n", mana_cost->valuestring);
-                        }
-
-                        if (type_line && type_line->valuestring) {
-                            printf("Type: %s\n", type_line->valuestring);
-                        }
-
-                        if (oracle_text && oracle_text->valuestring) {
-                            printf("Oracle Text:\n%s\n", oracle_text->valuestring);
-                        }
-
-                        if (image_uris) {
-                            cJSON *normal = cJSON_GetObjectItem(image_uris, "normal");
-                            if (normal && normal->valuestring) {
-                                printf("Image URL: %s\n", normal->valuestring);
+                            if (mana_cost && mana_cost->valuestring) {
+                                printf("Mana Cost: %s\n", mana_cost->valuestring);
                             }
-                        }
 
-                        printf("========================\n\n");
-                    } else {
+                            if (type_line && type_line->valuestring) {
+                                printf("Type: %s\n", type_line->valuestring);
+                            }
+
+                            if (oracle_text && oracle_text->valuestring) {
+                                printf("Oracle Text:\n%s\n", oracle_text->valuestring);
+                            }
+
+                            if (image_uris) {
+                                cJSON *normal = cJSON_GetObjectItem(image_uris, "normal");
+                                if (normal && normal->valuestring) {
+                                    printf("Image URL: %s\n", normal->valuestring);
+                                }
+                            }
+
+                            printf("========================\n\n");
+
+                            // Build a single string for LVGL label
+                            const char *name_str = name->valuestring ? name->valuestring : "";
+                            const char *mana_str = (mana_cost && mana_cost->valuestring) ? mana_cost->valuestring : "";
+                            const char *type_str = (type_line && type_line->valuestring) ? type_line->valuestring : "";
+                            const char *oracle_str = (oracle_text && oracle_text->valuestring) ? oracle_text->valuestring : "";
+                            char *ui_text = NULL;
+                            size_t needed = strlen(name_str) + strlen(mana_str) + strlen(type_str) + strlen(oracle_str) + 64;
+                            ui_text = malloc(needed);
+                            if (ui_text) {
+                                snprintf(ui_text, needed, "Name: %s\nCost: %s\nType: %s\n\n%s", name_str, mana_str, type_str, oracle_str);
+                                ui_post_card_text(ui_text);
+                                free(ui_text);
+                            }
+                        } else {
                         ESP_LOGW(TAG, "[SCRYFALL_RANDOM] JSON does not contain expected fields");
                     }
 
@@ -372,7 +414,7 @@ static void fetch_random_card_task(void *pvParameter)
         ESP_LOGE(TAG, "[SCRYFALL_RANDOM] HTTPS request failed: %s", esp_err_to_name(ret));
     }
 
-    if (acc.buffer) free(acc.buffer);
+            if (acc.buffer) free(acc.buffer);
     esp_http_client_cleanup(client);
     vTaskDelete(NULL);
 }
@@ -395,26 +437,12 @@ void app_main(void)
 
     // Sync time for TLS certificate validation
     initialize_sntp_and_wait();
-    
-    // Run network diagnostics first
-    xTaskCreate(network_diag_task, "net_diag", 4096, NULL, 6, NULL);
 
-    // Plain HTTP sanity check (no TLS) to verify DNS/TCP/connectivity
-    xTaskCreate(fetch_plain_http_task, "fetch_plain", 4096, NULL, 5, NULL);
+    // Initialize LVGL/display and UI queue
+    s_ui_queue = xQueueCreate(2, sizeof(char*));
+    lvgl_init_display();
+    xTaskCreate(ui_task, "ui_task", 6144, NULL, 6, NULL);
 
-    // Spawn a simple GET against a public endpoint to verify HTTPS/GET independently of Scryfall
-    // Endpoint: https://jsonplaceholder.typicode.com/todos/1
-    xTaskCreate(fetch_test_get_task, "fetch_test", 4096, NULL, 5, NULL);
-
-    // Google HTTPS minimal endpoint to validate TLS
-    xTaskCreate(fetch_google_https_task, "fetch_google", 4096, NULL, 5, NULL);
-
-    // Example.com HTTPS to validate DigiCert-rooted TLS
-    xTaskCreate(fetch_example_https_task, "fetch_example", 4096, NULL, 5, NULL);
-
-    // Scryfall HTTPS test to a simpler endpoint (sets) — disabled
-    // xTaskCreate(fetch_scryfall_sets_task, "fetch_scry_sets", 4096, NULL, 5, NULL);
-    
     // Create button task
     xTaskCreate(button_task, "button_task", 2048, NULL, 10, NULL);
     
@@ -424,303 +452,350 @@ void app_main(void)
     }
 }
 
-// HTTPS test against example.com (DigiCert chain)
-static void fetch_example_https_task(void *pvParameter)
-{
-    esp_err_t ret = ESP_OK;
+// ---------------- LVGL / Display Integration ----------------
 
-    esp_http_client_config_t config = {
-        .url = "https://example.com/",
-        .method = HTTP_METHOD_GET,
-        .event_handler = http_event_handler,
-        .user_agent = "ESP32-MagicCard/1.0",
-        .timeout_ms = 15000,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .skip_cert_common_name_check = true,
+static void lv_tick_timer_cb(void *arg)
+{
+    lv_tick_inc(2);
+}
+
+static void lvgl_flush_cb(lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_color_t *color_map)
+{
+    int x1 = area->x1;
+    int y1 = area->y1;
+    int x2 = area->x2;
+    int y2 = area->y2;
+    // ILI9341 expects end coordinates inclusive +1
+    esp_lcd_panel_draw_bitmap(s_lcd_panel, x1, y1, x2 + 1, y2 + 1, color_map);
+    lv_disp_flush_ready(disp_drv);
+}
+
+static bool try_panel_st7789(spi_host_device_t host,
+                             int pin_sclk,
+                             int pin_mosi,
+                             int pin_miso,
+                             int pin_cs,
+                             int pin_dc,
+                             int pin_rst,
+                             int pclk_hz)
+{
+    // Create SPI bus
+    spi_bus_config_t buscfg = {
+        .mosi_io_num = pin_mosi,
+        .miso_io_num = (pin_miso >= 0) ? pin_miso : -1,
+        .sclk_io_num = pin_sclk,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = LCD_HRES * 40 * sizeof(lv_color_t),
+        .flags = SPICOMMON_BUSFLAG_MASTER,
     };
-
-    esp_http_client_handle_t client_e = esp_http_client_init(&config);
-    esp_http_client_set_header(client_e, "Accept", "*/*");
-    esp_http_client_set_header(client_e, "Connection", "close");
-
-    ret = esp_http_client_perform(client_e);
-    if (ret == ESP_OK) {
-        int status_code = esp_http_client_get_status_code(client_e);
-        int content_length = esp_http_client_get_content_length(client_e);
-        ESP_LOGI(TAG, "[EXAMPLE] HTTPS Status = %d, content_length = %d", status_code, content_length);
-    } else {
-        ESP_LOGE(TAG, "[EXAMPLE] HTTPS request failed: %s", esp_err_to_name(ret));
+    if (spi_bus_initialize(host, &buscfg, SPI_DMA_CH_AUTO) != ESP_OK) {
+        return false;
     }
-
-    esp_http_client_cleanup(client_e);
-    vTaskDelete(NULL);
-}
-
-// HTTPS test against Google's captive portal endpoint (returns 204 No Content)
-static void fetch_google_https_task(void *pvParameter)
-{
-    esp_err_t ret = ESP_OK;
-
-    esp_http_client_config_t config = {
-        .url = "https://clients3.google.com/generate_204",
-        .method = HTTP_METHOD_GET,
-        .event_handler = http_event_handler,
-        .user_agent = "ESP32-MagicCard/1.0",
-        .timeout_ms = 15000,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .skip_cert_common_name_check = true,
+    esp_lcd_panel_io_spi_config_t io_config = {
+        .dc_gpio_num = pin_dc,
+        .cs_gpio_num = pin_cs,
+        .pclk_hz = pclk_hz,
+        .lcd_cmd_bits = 8,
+        .lcd_param_bits = 8,
+        .spi_mode = 0,
+        .trans_queue_depth = 10,
     };
-
-    esp_http_client_handle_t client_g = esp_http_client_init(&config);
-    esp_http_client_set_header(client_g, "Accept", "*/*");
-    esp_http_client_set_header(client_g, "Connection", "close");
-    esp_http_client_set_header(client_g, "User-Agent", "ESP32-MagicCard/1.0");
-
-    ret = esp_http_client_perform(client_g);
-    if (ret == ESP_OK) {
-        int status_code = esp_http_client_get_status_code(client_g);
-        ESP_LOGI(TAG, "[GOOGLE] HTTPS Status = %d", status_code);
-    } else {
-        ESP_LOGE(TAG, "[GOOGLE] HTTPS request failed: %s", esp_err_to_name(ret));
+    if (esp_lcd_new_panel_io_spi(host, &io_config, &s_lcd_io) != ESP_OK) {
+        spi_bus_free(host);
+        return false;
     }
-
-    esp_http_client_cleanup(client_g);
-    vTaskDelete(NULL);
-}
-
-static void log_ip_and_dns(void)
-{
-    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    if (netif) {
-        esp_netif_ip_info_t ip_info;
-        if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK) {
-            ESP_LOGI(TAG, "[DIAG] IP: " IPSTR ", GW: " IPSTR ", MASK: " IPSTR,
-                     IP2STR(&ip_info.ip), IP2STR(&ip_info.gw), IP2STR(&ip_info.netmask));
-        }
-        esp_netif_dns_info_t dns;
-        if (esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK) {
-            ESP_LOGI(TAG, "[DIAG] DNS(main): " IPSTR, IP2STR(&dns.ip.u_addr.ip4));
-        }
-        if (esp_netif_get_dns_info(netif, ESP_NETIF_DNS_BACKUP, &dns) == ESP_OK) {
-            ESP_LOGI(TAG, "[DIAG] DNS(backup): " IPSTR, IP2STR(&dns.ip.u_addr.ip4));
-        }
-    }
-}
-
-static int resolve_host_ipv4(const char *host, char out_ip[INET_ADDRSTRLEN])
-{
-    struct addrinfo hints = {0};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo *res = NULL;
-    int err = getaddrinfo(host, NULL, &hints, &res);
-    if (err != 0 || res == NULL) {
-        ESP_LOGE(TAG, "[DIAG] getaddrinfo(%s) failed: %d", host, err);
-        return -1;
-    }
-    struct sockaddr_in *addr = (struct sockaddr_in *)res->ai_addr;
-    inet_ntop(AF_INET, &addr->sin_addr, out_ip, INET_ADDRSTRLEN);
-    freeaddrinfo(res);
-    return 0;
-}
-
-static int try_tcp_connect_ipv4(const char *ip, uint16_t port, int timeout_ms)
-{
-    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sockfd < 0) {
-        ESP_LOGE(TAG, "[DIAG] socket() failed");
-        return -1;
-    }
-    struct sockaddr_in addr = {0};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    inet_pton(AF_INET, ip, &addr.sin_addr);
-
-    // Set non-blocking connect with select timeout
-    struct timeval tv = { .tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000 };
-    setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-
-    int res = connect(sockfd, (struct sockaddr *)&addr, sizeof(addr));
-    if (res < 0) {
-        ESP_LOGE(TAG, "[DIAG] connect(%s:%u) failed", ip, (unsigned)port);
-        close(sockfd);
-        return -1;
-    }
-    ESP_LOGI(TAG, "[DIAG] connect(%s:%u) OK", ip, (unsigned)port);
-    close(sockfd);
-    return 0;
-}
-
-static void network_diag_task(void *pvParameter)
-{
-    log_ip_and_dns();
-
-    // Try resolving common hosts
-    char ipbuf[INET_ADDRSTRLEN];
-    if (resolve_host_ipv4("api.scryfall.com", ipbuf) == 0) {
-        ESP_LOGI(TAG, "[DIAG] api.scryfall.com -> %s", ipbuf);
-        try_tcp_connect_ipv4(ipbuf, 443, 5000);
-    }
-    if (resolve_host_ipv4("neverssl.com", ipbuf) == 0) {
-        ESP_LOGI(TAG, "[DIAG] neverssl.com -> %s", ipbuf);
-        try_tcp_connect_ipv4(ipbuf, 80, 5000);
-    }
-    if (resolve_host_ipv4("jsonplaceholder.typicode.com", ipbuf) == 0) {
-        ESP_LOGI(TAG, "[DIAG] jsonplaceholder.typicode.com -> %s", ipbuf);
-        try_tcp_connect_ipv4(ipbuf, 80, 5000);
-        try_tcp_connect_ipv4(ipbuf, 443, 5000);
-    }
-
-    // Try gateway connect on port 80
-    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    if (netif) {
-        esp_netif_ip_info_t ip_info;
-        if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK) {
-            char gw[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, &ip_info.gw, gw, sizeof(gw));
-            ESP_LOGI(TAG, "[DIAG] Gateway: %s", gw);
-            try_tcp_connect_ipv4(gw, 80, 3000);
-        }
-    }
-
-    vTaskDelete(NULL);
-}
-
-// Scryfall HTTPS test against /sets
-static void fetch_scryfall_sets_task(void *pvParameter)
-{
-    esp_err_t ret = ESP_OK;
-
-    esp_http_client_config_t config = {
-        .url = "https://api.scryfall.com/sets",
-        .method = HTTP_METHOD_GET,
-        .event_handler = http_event_handler,
-        .user_agent = "ESP32-MagicCard/1.0",
-        .timeout_ms = 15000,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .skip_cert_common_name_check = false,
-        .host = "api.scryfall.com",
-        .transport_type = HTTP_TRANSPORT_OVER_SSL,
+    esp_lcd_panel_dev_config_t panel_config = {
+        .reset_gpio_num = pin_rst,
+        .color_space = ESP_LCD_COLOR_SPACE_RGB,
+        .bits_per_pixel = 16,
+        .vendor_config = NULL,
     };
-
-    esp_http_client_handle_t h = esp_http_client_init(&config);
-    esp_http_client_set_header(h, "Accept", "application/json;q=0.9,*/*;q=0.8");
-    esp_http_client_set_header(h, "User-Agent", "ESP32-MagicCard/1.0");
-    esp_http_client_set_header(h, "Connection", "close");
-    esp_http_client_set_header(h, "Host", "api.scryfall.com");
-
-    ret = esp_http_client_perform(h);
-    if (ret == ESP_OK) {
-        int status = esp_http_client_get_status_code(h);
-        int len = esp_http_client_get_content_length(h);
-        ESP_LOGI(TAG, "[SCRYFALL_SETS] HTTPS Status = %d, len=%d", status, len);
-    } else {
-        ESP_LOGE(TAG, "[SCRYFALL_SETS] HTTPS request failed: %s", esp_err_to_name(ret));
+    if (esp_lcd_new_panel_st7789(s_lcd_io, &panel_config, &s_lcd_panel) == ESP_OK &&
+        esp_lcd_panel_reset(s_lcd_panel) == ESP_OK &&
+        esp_lcd_panel_init(s_lcd_panel) == ESP_OK) {
+        ESP_LOGI(TAG, "ST7789 OK host=%d sclk=%d mosi=%d cs=%d dc=%d rst=%d clk=%d",
+                 host, pin_sclk, pin_mosi, pin_cs, pin_dc, pin_rst, pclk_hz);
+        return true;
     }
-
-    esp_http_client_cleanup(h);
-    vTaskDelete(NULL);
+    if (s_lcd_panel) { esp_lcd_panel_del(s_lcd_panel); s_lcd_panel = NULL; }
+    if (s_lcd_io) { esp_lcd_panel_io_del(s_lcd_io); s_lcd_io = NULL; }
+    spi_bus_free(host);
+    return false;
 }
 
-// Minimal plain HTTP GET to verify network path without TLS
-static void fetch_plain_http_task(void *pvParameter)
+static void lvgl_init_display(void)
 {
-    esp_err_t ret = ESP_OK;
-
-    esp_http_client_config_t config = {
-        .url = "http://jsonplaceholder.typicode.com/todos/1",
-        .method = HTTP_METHOD_GET,
-        .event_handler = http_event_handler,
-        .user_agent = "ESP32-MagicCard/1.0",
-        .timeout_ms = 10000,
-    };
-
-    esp_http_client_handle_t http = esp_http_client_init(&config);
-    esp_http_client_set_header(http, "Accept", "application/json");
-    esp_http_client_set_header(http, "User-Agent", "ESP32-MagicCard/1.0");
-
-    ret = esp_http_client_perform(http);
-    if (ret == ESP_OK) {
-        int status_code = esp_http_client_get_status_code(http);
-        int content_length = esp_http_client_get_content_length(http);
-        ESP_LOGI(TAG, "[PLAIN] HTTP Status = %d, content_length = %d", status_code, content_length);
-        if (status_code == 200 && content_length > 0) {
-            char *buf = (char *)malloc(content_length + 1);
-            if (buf) {
-                int n = esp_http_client_read(http, buf, content_length);
-                if (n >= 0) {
-                    buf[n] = '\0';
-                    ESP_LOGI(TAG, "[PLAIN] Body: %s", buf);
+    // Try a known common mapping first (Sunton/TTGO-style 2.4"/2.8" ILI9341):
+    // HSPI(SPI2): SCLK=14, MOSI=13, MISO=12, CS=15, DC=2, RST tied to EN (-1), BL=27
+    {
+        spi_bus_config_t buscfg = {
+            .mosi_io_num = 13,
+            .miso_io_num = 12,
+            .sclk_io_num = 14,
+            .quadwp_io_num = -1,
+            .quadhd_io_num = -1,
+            .max_transfer_sz = LCD_HRES * 40 * sizeof(lv_color_t),
+            .flags = SPICOMMON_BUSFLAG_MASTER,
+        };
+        if (spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO) == ESP_OK) {
+            esp_lcd_panel_io_spi_config_t io_config = {
+                .dc_gpio_num = 2,
+                .cs_gpio_num = 15,
+                .pclk_hz = 20000000,
+                .lcd_cmd_bits = 8,
+                .lcd_param_bits = 8,
+                .spi_mode = 0,
+                .trans_queue_depth = 10,
+            };
+            if (esp_lcd_new_panel_io_spi(SPI2_HOST, &io_config, &s_lcd_io) == ESP_OK) {
+                esp_lcd_panel_dev_config_t panel_config = {
+                    .reset_gpio_num = -1, // tied to EN on many boards
+                    .color_space = ESP_LCD_COLOR_SPACE_RGB,
+                    .bits_per_pixel = 16,
+                    .vendor_config = NULL,
+                };
+                if (esp_lcd_new_panel_ili9341(s_lcd_io, &panel_config, &s_lcd_panel) == ESP_OK &&
+                    esp_lcd_panel_reset(s_lcd_panel) == ESP_OK &&
+                    esp_lcd_panel_init(s_lcd_panel) == ESP_OK) {
+                    ESP_LOGI(TAG, "Panel OK (predef) host=%d sclk=%d mosi=%d cs=%d dc=%d rst=%d clk=%d",
+                             SPI2_HOST, 14, 13, 15, 2, -1, 20000000);
+                } else {
+                    if (s_lcd_panel) { esp_lcd_panel_del(s_lcd_panel); s_lcd_panel = NULL; }
+                    if (s_lcd_io) { esp_lcd_panel_io_del(s_lcd_io); s_lcd_io = NULL; }
+                    spi_bus_free(SPI2_HOST);
                 }
-                free(buf);
+            } else {
+                spi_bus_free(SPI2_HOST);
             }
         }
-    } else {
-        ESP_LOGE(TAG, "[PLAIN] HTTP request failed: %s", esp_err_to_name(ret));
+        if (s_lcd_panel) {
+            // Ensure display is ON and backlight configured
+            esp_lcd_panel_disp_on_off(s_lcd_panel, true);
+            if (LCD_PIN_BL >= 0) {
+                gpio_config_t io_conf = {
+                    .intr_type = GPIO_INTR_DISABLE,
+                    .mode = GPIO_MODE_OUTPUT,
+                    .pin_bit_mask = (1ULL << LCD_PIN_BL),
+                    .pull_down_en = 0,
+                    .pull_up_en = 0,
+                };
+                gpio_config(&io_conf);
+                gpio_set_level(LCD_PIN_BL, 1);
+            }
+            goto after_panel_ready;
+        }
     }
 
-    esp_http_client_cleanup(http);
-    vTaskDelete(NULL);
-}
-
-// Simple GET request to a public test endpoint (JSONPlaceholder)
-// Useful to verify DNS, TLS and HTTP GET path
-static void fetch_test_get_task(void *pvParameter)
-{
-    esp_err_t ret = ESP_OK;
-
-    esp_http_client_config_t config = {
-        .url = "https://jsonplaceholder.typicode.com/todos/1",
-        .method = HTTP_METHOD_GET,
-        .event_handler = http_event_handler,
-        .user_agent = "ESP32-MagicCard/1.0",
-        .timeout_ms = 15000,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .skip_cert_common_name_check = true,
+    // Try common SPI hosts/pins and CS/DC/RST combos with safe clocks
+    const struct { spi_host_device_t host; int sclk; int mosi; } spi_candidates[] = {
+        { SPI3_HOST, 18, 23 }, // VSPI default
+        { SPI2_HOST, 14, 13 }, // HSPI default
     };
+    const int cs_candidates[]  = { LCD_PIN_CS, 5, 15 };
+    const int dc_candidates[]  = { LCD_PIN_DC, 16, 2 };
+    const int rst_candidates[] = { LCD_PIN_RST, 17, 33 };
+    const int clk_candidates[] = { 20000000, 10000000, LCD_SPI_CLOCK_HZ };
 
-    esp_http_client_handle_t test_client = esp_http_client_init(&config);
-    esp_http_client_set_header(test_client, "Accept", "application/json");
-    esp_http_client_set_header(test_client, "User-Agent", "ESP32-MagicCard/1.0");
-
-    ret = esp_http_client_perform(test_client);
-    if (ret == ESP_OK) {
-        int status_code = esp_http_client_get_status_code(test_client);
-        int content_length = esp_http_client_get_content_length(test_client);
-        ESP_LOGI(TAG, "[TEST] HTTP Status = %d, content_length = %d", status_code, content_length);
-
-        if (status_code == 200 && content_length > 0) {
-            char *buffer = (char *)malloc(content_length + 1);
-            if (buffer != NULL) {
-                int read_len = esp_http_client_read(test_client, buffer, content_length);
-                if (read_len >= 0) {
-                    buffer[read_len] = '\0';
-                    ESP_LOGI(TAG, "[TEST] Response: %s", buffer);
-
-                    // Minimal parse to validate JSON
-                    cJSON *json = cJSON_Parse(buffer);
-                    if (json) {
-                        cJSON *title = cJSON_GetObjectItem(json, "title");
-                        cJSON *completed = cJSON_GetObjectItem(json, "completed");
-                        if (title && title->valuestring) {
-                            ESP_LOGI(TAG, "[TEST] title: %s", title->valuestring);
+    bool ok = false;
+    for (size_t si = 0; si < sizeof(spi_candidates)/sizeof(spi_candidates[0]) && !ok; ++si) {
+        for (size_t ci = 0; ci < sizeof(cs_candidates)/sizeof(cs_candidates[0]) && !ok; ++ci) {
+            for (size_t di = 0; di < sizeof(dc_candidates)/sizeof(dc_candidates[0]) && !ok; ++di) {
+                for (size_t ri = 0; ri < sizeof(rst_candidates)/sizeof(rst_candidates[0]) && !ok; ++ri) {
+                    for (size_t ki = 0; ki < sizeof(clk_candidates)/sizeof(clk_candidates[0]) && !ok; ++ki) {
+                        // Init SPI bus
+                        spi_bus_config_t buscfg = {
+                            .mosi_io_num = spi_candidates[si].mosi,
+                            .miso_io_num = (LCD_PIN_MISO >= 0) ? LCD_PIN_MISO : -1,
+                            .sclk_io_num = spi_candidates[si].sclk,
+                            .quadwp_io_num = -1,
+                            .quadhd_io_num = -1,
+                            .max_transfer_sz = LCD_HRES * 40 * sizeof(lv_color_t),
+                            .flags = SPICOMMON_BUSFLAG_MASTER,
+                        };
+                        if (spi_bus_initialize(spi_candidates[si].host, &buscfg, SPI_DMA_CH_AUTO) != ESP_OK) {
+                            continue;
                         }
-                        if (completed) {
-                            ESP_LOGI(TAG, "[TEST] completed: %s", cJSON_IsTrue(completed) ? "true" : "false");
+                        esp_lcd_panel_io_spi_config_t io_config = {
+                            .dc_gpio_num = dc_candidates[di],
+                            .cs_gpio_num = cs_candidates[ci],
+                            .pclk_hz = clk_candidates[ki],
+                            .lcd_cmd_bits = 8,
+                            .lcd_param_bits = 8,
+                            .spi_mode = 0,
+                            .trans_queue_depth = 10,
+                        };
+                        if (esp_lcd_new_panel_io_spi(spi_candidates[si].host, &io_config, &s_lcd_io) != ESP_OK) {
+                            spi_bus_free(spi_candidates[si].host);
+                            continue;
                         }
-                        cJSON_Delete(json);
+                        esp_lcd_panel_dev_config_t panel_config = {
+                            .reset_gpio_num = rst_candidates[ri],
+                            .color_space = ESP_LCD_COLOR_SPACE_RGB,
+                            .bits_per_pixel = 16,
+                            .vendor_config = NULL,
+                        };
+                        if (esp_lcd_new_panel_ili9341(s_lcd_io, &panel_config, &s_lcd_panel) == ESP_OK &&
+                            esp_lcd_panel_reset(s_lcd_panel) == ESP_OK &&
+                            esp_lcd_panel_init(s_lcd_panel) == ESP_OK) {
+                            ESP_LOGI(TAG, "Panel OK host=%d sclk=%d mosi=%d cs=%d dc=%d rst=%d clk=%d",
+                                     spi_candidates[si].host, spi_candidates[si].sclk, spi_candidates[si].mosi,
+                                     cs_candidates[ci], dc_candidates[di], rst_candidates[ri], clk_candidates[ki]);
+                            ok = true;
+                        } else {
+                            if (s_lcd_panel) { esp_lcd_panel_del(s_lcd_panel); s_lcd_panel = NULL; }
+                            if (s_lcd_io) { esp_lcd_panel_io_del(s_lcd_io); s_lcd_io = NULL; }
+                            spi_bus_free(spi_candidates[si].host);
+                        }
                     }
                 }
-                free(buffer);
-            } else {
-                ESP_LOGE(TAG, "[TEST] Failed to allocate buffer of size %d", content_length + 1);
             }
         }
-    } else {
-        ESP_LOGE(TAG, "[TEST] HTTP request failed: %s", esp_err_to_name(ret));
+    }
+    // If ILI9341 attempts failed, try ST7789 combos
+    if (!ok) {
+        for (size_t si = 0; si < sizeof(spi_candidates)/sizeof(spi_candidates[0]) && !ok; ++si) {
+            for (size_t ci = 0; ci < sizeof(cs_candidates)/sizeof(cs_candidates[0]) && !ok; ++ci) {
+                for (size_t di = 0; di < sizeof(dc_candidates)/sizeof(dc_candidates[0]) && !ok; ++di) {
+                    for (size_t ri = 0; ri < sizeof(rst_candidates)/sizeof(rst_candidates[0]) && !ok; ++ri) {
+                        for (size_t ki = 0; ki < sizeof(clk_candidates)/sizeof(clk_candidates[0]) && !ok; ++ki) {
+                            if (try_panel_st7789(spi_candidates[si].host,
+                                                 spi_candidates[si].sclk,
+                                                 spi_candidates[si].mosi,
+                                                 LCD_PIN_MISO,
+                                                 cs_candidates[ci],
+                                                 dc_candidates[di],
+                                                 rst_candidates[ri],
+                                                 clk_candidates[ki])) {
+                                ok = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (!ok) {
+        ESP_LOGE(TAG, "Failed to init panel with common pins (ILI9341/ST7789). Check wiring/controller.");
+        return;
+    }
+after_panel_ready:
+    esp_lcd_panel_disp_on_off(s_lcd_panel, true);
+    // Set rotation if needed (mirror X/Y or swap axes). Keep default for now.
+    // esp_lcd_panel_mirror(s_lcd_panel, false, false);
+    // esp_lcd_panel_swap_xy(s_lcd_panel, false);
+
+    // Backlight
+    if (LCD_PIN_BL >= 0) {
+        gpio_config_t io_conf = {
+            .intr_type = GPIO_INTR_DISABLE,
+            .mode = GPIO_MODE_OUTPUT,
+            .pin_bit_mask = (1ULL << LCD_PIN_BL),
+            .pull_down_en = 0,
+            .pull_up_en = 0,
+        };
+        gpio_config(&io_conf);
+        gpio_set_level(LCD_PIN_BL, 1);
     }
 
-    esp_http_client_cleanup(test_client);
-    vTaskDelete(NULL);
+    // Orientation/invert test matrix with color bands
+    {
+        const size_t band_lines = 40;
+        const size_t buf_pixels = LCD_HRES * band_lines;
+        lv_color_t *band = (lv_color_t *)heap_caps_malloc(buf_pixels * sizeof(lv_color_t), MALLOC_CAP_DMA);
+        if (band) {
+            const lv_color_t colors[3] = { lv_color_hex(0xFF0000), lv_color_hex(0x00FF00), lv_color_hex(0x0000FF) };
+            const bool swaps[2] = { false, true };
+            const bool mirrors[2] = { false, true };
+            const bool inverts[2] = { false, true };
+            for (int sx = 0; sx < 2; ++sx) {
+                for (int mx = 0; mx < 2; ++mx) {
+                    for (int my = 0; my < 2; ++my) {
+                        for (int inv = 0; inv < 2; ++inv) {
+                            esp_lcd_panel_swap_xy(s_lcd_panel, swaps[sx]);
+                            esp_lcd_panel_mirror(s_lcd_panel, mirrors[mx], mirrors[my]);
+                            esp_lcd_panel_invert_color(s_lcd_panel, inverts[inv]);
+                            ESP_LOGI(TAG, "Draw with swap=%d mirrorX=%d mirrorY=%d invert=%d", swaps[sx], mirrors[mx], mirrors[my], inverts[inv]);
+                            for (int c = 0; c < 3; ++c) {
+                                for (size_t y = 0; y < LCD_VRES; y += band_lines) {
+                                    for (size_t i = 0; i < buf_pixels; ++i) band[i] = colors[c];
+                                    size_t y2 = y + band_lines;
+                                    if (y2 > LCD_VRES) y2 = LCD_VRES;
+                                    esp_lcd_panel_draw_bitmap(s_lcd_panel, 0, (int)y, LCD_HRES, (int)y2, band);
+                                }
+                                vTaskDelay(pdMS_TO_TICKS(200));
+                            }
+                        }
+                    }
+                }
+            }
+            free(band);
+        }
+    }
+
+    // LVGL init
+    lv_init();
+
+    // LVGL draw buffers
+    size_t buf_pixels = LCD_HRES * 40; // 40 lines buffer
+    lv_color_t *buf1 = (lv_color_t *)heap_caps_malloc(buf_pixels * sizeof(lv_color_t), MALLOC_CAP_DMA);
+    lv_color_t *buf2 = (lv_color_t *)heap_caps_malloc(buf_pixels * sizeof(lv_color_t), MALLOC_CAP_DMA);
+    lv_disp_draw_buf_init(&s_lvgl_draw_buf, buf1, buf2, buf_pixels);
+
+    // LVGL display driver
+    static lv_disp_drv_t disp_drv;
+    lv_disp_drv_init(&disp_drv);
+    disp_drv.hor_res = LCD_HRES;
+    disp_drv.ver_res = LCD_VRES;
+    disp_drv.flush_cb = lvgl_flush_cb;
+    disp_drv.draw_buf = &s_lvgl_draw_buf;
+    s_lvgl_disp = lv_disp_drv_register(&disp_drv);
+
+    // Tick timer (2ms)
+    const esp_timer_create_args_t periodic_timer_args = {
+        .callback = &lv_tick_timer_cb,
+        .arg = NULL,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "lv_tick"
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&periodic_timer_args, &s_lvgl_tick_timer));
+    ESP_ERROR_CHECK(esp_timer_start_periodic(s_lvgl_tick_timer, 2000)); // 2ms
 }
+
+
+static void ui_task(void *pv)
+{
+    // Create simple UI
+    s_label = lv_label_create(lv_scr_act());
+    lv_obj_set_width(s_label, LCD_HRES - 10);
+    lv_label_set_long_mode(s_label, LV_LABEL_LONG_WRAP);
+    lv_obj_align(s_label, LV_ALIGN_TOP_LEFT, 5, 5);
+    lv_label_set_text(s_label, "Press BOOT to fetch a random card...");
+
+    for (;;) {
+        // Handle LVGL timers
+        lv_timer_handler();
+
+        // Receive UI updates
+        char *new_text = NULL;
+        if (xQueueReceive(s_ui_queue, &new_text, pdMS_TO_TICKS(5)) == pdTRUE) {
+            if (new_text) {
+                lv_label_set_text(s_label, new_text);
+                free(new_text);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+static void ui_post_card_text(const char *text)
+{
+    if (!s_ui_queue) return;
+    if (!text) return;
+    size_t len = strlen(text);
+    char *copy = malloc(len + 1);
+    if (!copy) return;
+    memcpy(copy, text, len + 1);
+    xQueueSend(s_ui_queue, &copy, 0);
+}
+

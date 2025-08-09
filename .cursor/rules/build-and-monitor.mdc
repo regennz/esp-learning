@@ -1,0 +1,12 @@
+---
+alwaysApply: true
+---
+# Build, Flash, Monitor Workflow
+
+- Always stop any existing serial monitor before building or flashing to free the port.
+- Preferred commands:
+  - Build: `idf.py build`
+  - Flash: `idf.py -p <port> flash`
+  - Monitor: `idf.py -p <port> monitor`
+- SDK config is in [sdkconfig](mdc:sdkconfig). Display pins via [main/Kconfig.projbuild](mdc:main/Kconfig.projbuild).
+- If flashing fails due to busy port, terminate the previous monitor and retry.

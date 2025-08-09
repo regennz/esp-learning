@@ -1,0 +1,20 @@
+---
+alwaysApply: true
+---
+# Project Structure Guide
+
+- Entry points:
+  - App logic: [main/hello_world_main.c](mdc:main/hello_world_main.c)
+  - Component build: [main/CMakeLists.txt](mdc:main/CMakeLists.txt)
+  - Top-level build: [CMakeLists.txt](mdc:CMakeLists.txt)
+- Config/assets:
+  - WiFi template: [main/wifi_config.h.template](mdc:main/wifi_config.h.template)
+  - LVGL config: [main/lv_conf.h](mdc:main/lv_conf.h)
+  - Kconfig for display pins: [main/Kconfig.projbuild](mdc:main/Kconfig.projbuild)
+  - Managed components: [main/idf_component.yml](mdc:main/idf_component.yml)
+- Docs/Rules:
+  - Team rules and troubleshooting: [RULES.md](mdc:RULES.md)
+
+Notes:
+- The app fetches Scryfall cards on BOOT button press and (when wired) renders text via LVGL.
+- Display init currently tries common ILI9341 SPI mappings and runs a color test; see LVGL rule.
